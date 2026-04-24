@@ -11,15 +11,28 @@ import igl
 from pathlib import Path
 from typing import Tuple, Optional
 
-# ComfyUI folder paths
+# Supported mesh extensions
+MESH_EXTENSIONS = {'.obj', '.ply', '.stl', '.off', '.gltf', '.glb', '.dae', '.3ds', '.vtp'}
+MESH_FOLDER_NAME = "3d_mesh"
+
+# ComfyUI folder paths — register mesh input folders so get_filename_list()
+# handles cache invalidation automatically (mtime-based, refreshes on demand).
 try:
     import folder_paths
     COMFYUI_INPUT_FOLDER = folder_paths.get_input_directory()
     COMFYUI_OUTPUT_FOLDER = folder_paths.get_output_directory()
-except Exception as e:
-    # Fallback if folder_paths not available (e.g., during testing)
+
+    # Register input/3d first (preferred location), then input/ root as fallback.
+    # folder_paths.get_full_path() will search them in this order.
+    _input_3d = os.path.join(COMFYUI_INPUT_FOLDER, "3d")
+    folder_paths.add_model_folder_path(MESH_FOLDER_NAME, _input_3d)
+    folder_paths.add_model_folder_path(MESH_FOLDER_NAME, COMFYUI_INPUT_FOLDER)
+    folder_paths.folder_names_and_paths[MESH_FOLDER_NAME][1].update(MESH_EXTENSIONS)
+    HAS_FOLDER_PATHS = True
+except Exception:
     COMFYUI_INPUT_FOLDER = None
     COMFYUI_OUTPUT_FOLDER = None
+    HAS_FOLDER_PATHS = False
 
 # Import LIB_DIR from base module
 try:
@@ -249,30 +262,27 @@ def save_mesh_file(mesh: trimesh.Trimesh, file_path: str) -> Tuple[bool, str]:
 
 class UniRigLoadMesh:
     """
-    Load a mesh from ComfyUI input or output folder (OBJ, PLY, STL, OFF, etc.)
-    Returns trimesh.Trimesh objects for mesh handling.
+    Load a mesh from the ComfyUI input folder (OBJ, PLY, GLB, STL, OFF, etc.)
+    Scans input/3d/ first, then the input/ root. The file list is managed by
+    ComfyUI's folder_paths system, so it refreshes automatically when files
+    are added or removed (click the global Refresh button in the UI).
     """
-
-    # Supported mesh extensions for file browser
-    SUPPORTED_EXTENSIONS = ['.obj', '.ply', '.stl', '.off', '.gltf', '.glb', '.fbx', '.dae', '.3ds', '.vtp']
 
     @classmethod
     def INPUT_TYPES(cls):
-        # Get list of available mesh files from input folder (default)
-        mesh_files = cls.get_mesh_files_from_input()
+        if HAS_FOLDER_PATHS:
+            import folder_paths as fp
+            mesh_files = fp.get_filename_list(MESH_FOLDER_NAME)
+        else:
+            mesh_files = []
 
-        # If no files found, provide a default message
         if not mesh_files:
             mesh_files = ["No mesh files found"]
 
         return {
             "required": {
-                "source_folder": (["input", "output"], {
-                    "default": "input",
-                    "tooltip": "Source folder to load mesh from (ComfyUI input or output directory)"
-                }),
-                "file_path": (mesh_files, {
-                    "tooltip": "Mesh file to load. Refresh the node after changing source_folder."
+                "mesh_file": (mesh_files, {
+                    "tooltip": "Mesh file to load from input/3d/ or input/. Click Refresh to update the list."
                 }),
             },
         }
@@ -283,130 +293,59 @@ class UniRigLoadMesh:
     CATEGORY = "UniRig/IO"
 
     @classmethod
-    def get_mesh_files_from_input(cls):
-        """Get list of available mesh files in input/3d and input folders."""
-        mesh_files = []
+    def IS_CHANGED(cls, mesh_file):
+        """Re-execute when the selected file's content changes."""
+        if HAS_FOLDER_PATHS:
+            import folder_paths as fp
+            full_path = fp.get_full_path(MESH_FOLDER_NAME, mesh_file)
+            if full_path and os.path.exists(full_path):
+                return os.path.getmtime(full_path)
+        return mesh_file
 
-        if COMFYUI_INPUT_FOLDER is not None:
-            # Scan input/3d first
-            input_3d = os.path.join(COMFYUI_INPUT_FOLDER, "3d")
-            if os.path.exists(input_3d):
-                for file in os.listdir(input_3d):
-                    if any(file.lower().endswith(ext) for ext in cls.SUPPORTED_EXTENSIONS):
-                        mesh_files.append(f"3d/{file}")
-
-            # Then scan input root
-            for file in os.listdir(COMFYUI_INPUT_FOLDER):
-                file_path = os.path.join(COMFYUI_INPUT_FOLDER, file)
-                if os.path.isfile(file_path):
-                    if any(file.lower().endswith(ext) for ext in cls.SUPPORTED_EXTENSIONS):
-                        mesh_files.append(file)
-
-        return sorted(mesh_files)
-
-    @classmethod
-    def get_mesh_files_from_output(cls):
-        """Get list of available mesh files in output folder."""
-        mesh_files = []
-
-        if COMFYUI_OUTPUT_FOLDER is not None and os.path.exists(COMFYUI_OUTPUT_FOLDER):
-            # Scan output folder recursively
-            for root, dirs, files in os.walk(COMFYUI_OUTPUT_FOLDER):
-                for file in files:
-                    if any(file.lower().endswith(ext) for ext in cls.SUPPORTED_EXTENSIONS):
-                        # Get relative path from output folder
-                        full_path = os.path.join(root, file)
-                        rel_path = os.path.relpath(full_path, COMFYUI_OUTPUT_FOLDER)
-                        mesh_files.append(rel_path)
-
-        return sorted(mesh_files)
-
-    @classmethod
-    def IS_CHANGED(cls, source_folder, file_path):
-        """Force re-execution when file changes."""
-        base_folder = COMFYUI_INPUT_FOLDER if source_folder == "input" else COMFYUI_OUTPUT_FOLDER
-
-        if base_folder is not None:
-            if source_folder == "input":
-                # Check in input/3d first, then input root
-                input_3d_path = os.path.join(base_folder, "3d", file_path)
-                input_path = os.path.join(base_folder, file_path)
-
-                if os.path.exists(input_3d_path):
-                    return os.path.getmtime(input_3d_path)
-                elif os.path.exists(input_path):
-                    return os.path.getmtime(input_path)
-            else:
-                # Check in output folder
-                full_path = os.path.join(base_folder, file_path)
-                if os.path.exists(full_path):
-                    return os.path.getmtime(full_path)
-
-        return f"{source_folder}:{file_path}"
-
-    def load_mesh(self, source_folder, file_path):
+    def load_mesh(self, mesh_file):
         """
         Load mesh from file.
 
-        Looks for files in the specified source folder (input or output).
+        Resolves the filename against the registered 3d_mesh folder paths
+        (input/3d/ then input/) using folder_paths.
 
         Args:
-            source_folder: "input" or "output"
-            file_path: Path to mesh file (relative to source folder or absolute)
+            mesh_file: Filename relative to one of the registered mesh folders
 
         Returns:
             tuple: (trimesh.Trimesh,)
         """
-        if not file_path or file_path.strip() == "":
-            raise ValueError("File path cannot be empty")
+        if not mesh_file or mesh_file.strip() == "":
+            raise ValueError("No mesh file selected")
 
-        # Try to find the file
         full_path = None
-        searched_paths = []
 
-        if source_folder == "input" and COMFYUI_INPUT_FOLDER is not None:
-            # First, try in ComfyUI input/3d folder
-            input_3d_path = os.path.join(COMFYUI_INPUT_FOLDER, "3d", file_path)
-            searched_paths.append(input_3d_path)
-            if os.path.exists(input_3d_path):
-                full_path = input_3d_path
-                log.info("Found mesh in input/3d folder: %s", file_path)
+        if HAS_FOLDER_PATHS:
+            import folder_paths as fp
+            full_path = fp.get_full_path(MESH_FOLDER_NAME, mesh_file)
 
-            # Second, try in ComfyUI input folder
-            if full_path is None:
-                input_path = os.path.join(COMFYUI_INPUT_FOLDER, file_path)
-                searched_paths.append(input_path)
-                if os.path.exists(input_path):
-                    full_path = input_path
-                    log.info("Found mesh in input folder: %s", file_path)
-
-        elif source_folder == "output" and COMFYUI_OUTPUT_FOLDER is not None:
-            output_path = os.path.join(COMFYUI_OUTPUT_FOLDER, file_path)
-            searched_paths.append(output_path)
-            if os.path.exists(output_path):
-                full_path = output_path
-                log.info("Found mesh in output folder: %s", file_path)
-
-        # If not found in source folder, try as absolute path
         if full_path is None:
-            searched_paths.append(file_path)
-            if os.path.exists(file_path):
-                full_path = file_path
-                log.info("Loading from absolute path: %s", file_path)
+            # Fallback: try as an absolute path
+            if os.path.exists(mesh_file):
+                full_path = mesh_file
             else:
-                # Generate error message with all searched paths
-                error_msg = f"File not found: '{file_path}'\nSearched in:"
-                for path in searched_paths:
-                    error_msg += f"\n  - {path}"
-                raise ValueError(error_msg)
+                searched = []
+                if COMFYUI_INPUT_FOLDER:
+                    searched += [
+                        os.path.join(COMFYUI_INPUT_FOLDER, "3d", mesh_file),
+                        os.path.join(COMFYUI_INPUT_FOLDER, mesh_file),
+                    ]
+                raise ValueError(
+                    f"Mesh file not found: '{mesh_file}'\n"
+                    + ("Searched in:\n" + "\n".join(f"  - {p}" for p in searched) if searched else "")
+                )
 
-        # Load the mesh
         loaded_mesh, error = load_mesh_file(full_path)
 
         if loaded_mesh is None:
             raise ValueError(f"Failed to load mesh: {error}")
 
-        log.info(f"Loaded: {len(loaded_mesh.vertices)} vertices, {len(loaded_mesh.faces)} faces")
+        log.info("Loaded: %s vertices, %s faces", len(loaded_mesh.vertices), len(loaded_mesh.faces))
 
         return (loaded_mesh,)
 
