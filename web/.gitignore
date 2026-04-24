@@ -1,0 +1,5 @@
+# Ignore everything copied in by prestartup from comfy_3d_viewers
+*
+# But track hand-written source files
+!.gitignore
+!mesh_upload.js

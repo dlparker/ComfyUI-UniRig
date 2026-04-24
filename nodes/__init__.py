@@ -1,4 +1,5 @@
 """UniRig Nodes."""
+# cache-bust: 1  — forces comfy_env metadata rescan after mesh_io changes
 
 import pathlib
 import comfy_sparse_attn
