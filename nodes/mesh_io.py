@@ -263,26 +263,18 @@ def save_mesh_file(mesh: trimesh.Trimesh, file_path: str) -> Tuple[bool, str]:
 class UniRigLoadMesh:
     """
     Load a mesh from the ComfyUI input folder (OBJ, PLY, GLB, STL, OFF, etc.)
-    Scans input/3d/ first, then the input/ root. The file list is managed by
-    ComfyUI's folder_paths system, so it refreshes automatically when files
-    are added or removed (click the global Refresh button in the UI).
+    Use the Upload button on the node to upload a file from your local machine.
+    The file is saved to input/3d/ and the filename is stored in the workflow.
     """
 
     @classmethod
     def INPUT_TYPES(cls):
-        if HAS_FOLDER_PATHS:
-            import folder_paths as fp
-            mesh_files = fp.get_filename_list(MESH_FOLDER_NAME)
-        else:
-            mesh_files = []
-
-        if not mesh_files:
-            mesh_files = ["No mesh files found"]
-
         return {
             "required": {
-                "mesh_file": (mesh_files, {
-                    "tooltip": "Mesh file to load from input/3d/ or input/. Click Refresh to update the list."
+                "mesh_file": ("STRING", {
+                    "default": "",
+                    "multiline": False,
+                    "tooltip": "Mesh filename in input/3d/. Use the Upload button on the node to upload a file.",
                 }),
             },
         }

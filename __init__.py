@@ -21,16 +21,6 @@ try:
 
     _MESH_EXTENSIONS = {'.obj', '.ply', '.stl', '.off', '.gltf', '.glb', '.dae', '.3ds', '.vtp', '.fbx'}
 
-    @PromptServer.instance.routes.get("/unirig/mesh_files")
-    async def _unirig_list_mesh_files(request):
-        """Return the current list of mesh files from input/3d/ and input/."""
-        try:
-            import folder_paths
-            files = folder_paths.get_filename_list("3d_mesh")
-        except Exception:
-            files = []
-        return web.json_response({"files": sorted(files)})
-
     @PromptServer.instance.routes.post("/upload/mesh")
     async def _unirig_upload_mesh(request):
         """Accept a mesh file upload and save it to input/3d/."""
